@@ -22,11 +22,11 @@ There is no root/meta package — install `@rmc-toolkit/core`, `@rmc-toolkit/vit
 | --- | --- | --- |
 | `namespace` | yes | Bare module scope your application owns, e.g. `@acme`. |
 | `assetsOrigin` | yes | Production origin conventionally-resolved slices are served from. |
-| `externalDepsOrigin` | no | CDN origin for external dependencies, e.g. `https://esm.sh`. |
-| `externalDepsPrefix` | no | Import-map prefix for external deps. Defaults to `@esm.sh/`. |
+| `externalDepsOrigin` | no | Base URL that `externalDeps` entries are built from, e.g. `https://esm.sh`. One value for every environment. Required when `externalDeps` is non-empty. |
+| `externalDepsPrefix` | no | Specifier prefix for shared third-party packages. Defaults to `@esm.sh/`. The toolkit also reads it to know which bare package a pinned specifier stands for: `@esm.sh/react` is the shared form of `react`. |
 | `entryFile` | no | Entry file name for conventionally-resolved slices. Defaults to `index.mjs`. |
-| `environments` | no | Per-environment (`development`/`preview`/`production`) overrides for `assetsOrigin`, `externalDepsOrigin`, and per-slice `sliceOrigins`. |
-| `exactImports` | no | Escape hatch: exact specifier &rarr; URL entries, for dependencies that don't fit the namespace or external-deps conventions. |
+| `environments` | no | Per-environment (`development`/`preview`/`production`) overrides for `assetsOrigin` and per-slice `sliceOrigins`. |
+| `exactImports` | no | Exact specifier &rarr; URL entries, for dependencies that don't fit the namespace or `externalDeps` conventions, such as JSX runtimes (see [JSX runtimes](#jsx-runtimes)) or a package pinned by full URL. Each key is pinned and external. |
 | `sliceOverrides` | no | Escape hatch: explicit slice definitions (route, specifier, entry) for slices that don't fit convention-based routing. |
 | `routeOverrides` | no | Escape hatch: explicit route &rarr; specifier mappings that take priority over convention-based resolution. |
 | `externalDeps` | no | List of external dependency entries (`{ name, version, peerDeps? }`) to include in the generated import map. This is how framework packages (React, Vue) and shared libraries (Lodash, Zustand, a design system) get onto the import map in the first place — see [External Dependencies](#external-dependencies) below. |
@@ -34,7 +34,7 @@ There is no root/meta package — install `@rmc-toolkit/core`, `@rmc-toolkit/vit
 
 ### External Dependencies
 
-`externalDeps` is the manifest field that actually puts framework packages and shared libraries onto the import map — this is the mechanism that lets every slice import the same copy of React, Vue, Lodash, Zustand, or a UI kit, instead of each slice bundling (and shipping) its own. Get this wrong and the failure mode isn't a build error — it's a duplicate framework instance at runtime, breaking hooks, Context, or reactivity in ways that are hard to trace back to "the import map".
+`externalDeps` is the manifest field that actually puts framework packages and shared libraries onto the import map — this is the mechanism that lets every slice import the same copy of React, Vue, Lodash, Zustand, or a UI kit, instead of each slice bundling (and shipping) its own. A slice that bundles a second copy gets a duplicate framework instance at runtime, which breaks hooks, Context, or reactivity. Slice builds guard against this: [`createRollupExternal()`](#createrollupexternalmanifest-options) fails the build when slice code imports a shared package in a form that would bundle it or load an unpinned copy (see [Pinning rules](#pinning-rules) below).
 
 Every entry is an object with a required version, kept entirely separate from the specifier the rest of your code imports:
 
@@ -49,7 +49,7 @@ export type ExternalDepEntry = {
 };
 ```
 
-This split matters: the import-map **key** never includes a version (`@esm.sh/react`, stable across every version bump), while the **URL** it resolves to does (`https://esm.sh/react@19.2.4`). Versioning the key itself — an earlier, buggier shape this toolkit used to have — meant every dependency version bump required touching every import statement across every slice that imported it. Worse, a bare entry with no version field at all could silently resolve to whatever "latest" a CDN serves at request time, while a *different* entry pinned a peer to a specific version of the same underlying package — two different URLs serving two genuinely separate module instances of what should be one shared dependency, breaking hooks/Context/reactivity across the split in ways that are painful to trace back to an import map. Requiring `version` on every entry closes that hole structurally: there's no field left to omit it from.
+This split matters: the import-map **key** never includes a version (`@esm.sh/react`, stable across every version bump), while the **URL** it resolves to does (`https://esm.sh/react@19.2.4`). Bumping a version is a one-line manifest change; no import statement in any slice changes. And because `version` is required, every entry resolves to an exact build rather than whatever "latest" a CDN serves at request time, which keeps every slice on the same module instance of each shared package.
 
 **Why `peerDeps` exists:** some CDN-served packages (esm.sh in particular) have peer dependencies of their own — a UI kit like `@radix-ui/themes` depends on `react`/`react-dom` as peers, and the CDN needs to be told which exact version to resolve those peer imports to, via a `?deps=` query on the URL, or it may resolve them to a different version than the rest of your app uses. `peerDeps` (and `defaultPeerDeps`, applied automatically when an entry doesn't set its own) takes only peer **names** — never versions. Each name's version is looked up from that name's own `externalDeps` entry at generation time, so there's exactly one place each dependency's version is declared, and bumping it there automatically updates every `?deps=` query that references it. Packages that shouldn't inherit `defaultPeerDeps` — the framework packages themselves, or dependency-free libraries like Lodash — opt out with `peerDeps: false`.
 
@@ -89,7 +89,6 @@ export const manifest = defineManifest({
 {
   "imports": {
     "@acme/": "https://assets.example.com/",
-    "@esm.sh/": "https://esm.sh/",
     "@esm.sh/react": "https://esm.sh/react@19.2.4",
     "@esm.sh/react-dom": "https://esm.sh/react-dom@19.2.4",
     "@esm.sh/react-dom/client": "https://esm.sh/react-dom@19.2.4/client",
@@ -112,9 +111,40 @@ import { create } from "@esm.sh/zustand";
 import { Theme } from "@esm.sh/@radix-ui/themes";
 ```
 
-Note that only the exact specifier is mapped (no trailing-slash prefix mapping, unlike the namespace or slice-origin entries) — a deep import like `@esm.sh/lodash-es/debounce` won't resolve through this import map, so import named exports from the package's main entry instead (as above), or give the subpath its own `externalDeps` entry the way `react-dom/client` does here.
+Only pinned specifiers are mapped. There is no catch-all entry for `@esm.sh/`, and no trailing-slash prefix mapping per package (unlike the namespace or slice-origin entries). A deep import like `@esm.sh/lodash-es/debounce` therefore has no URL: import named exports from the package's main entry instead (as above), or give the subpath its own `externalDeps` entry the way `react-dom/client` does here.
 
-**What happens with bad input:** `createImportMap` never throws. Two entries sharing a base package (e.g. `react-dom` and `react-dom/client`) that declare *different* versions each still generate their own well-formed URL from their own version — the mismatch stays visible in the output rather than being silently resolved one way or the other. A `peerDeps` name with no matching entry is silently dropped from that entry's `?deps=` query. Both cases are exactly what [`validateManifest`](#validatemanifestmanifest) exists to catch — as warnings, not build failures, so a manifest mistake shows up in CI without ever blocking a build. Run it whenever you add or change `externalDeps`.
+#### Pinning rules
+
+A slice build with `createRollupExternal()` stops with an `[rmc]` error that names the importing file and the fix when slice code:
+
+| Imports | When | The error tells you to |
+| --- | --- | --- |
+| `"react"` (the bare package name) | the manifest pins `@esm.sh/react` | import `"@esm.sh/react"` instead |
+| `"@esm.sh/react-dom/client"` | that specifier isn't pinned | add `{ name: "react-dom/client", version: "19.2.4" }` to `externalDeps` (the version comes from the package's existing entry) |
+| `"react/jsx-runtime"` (added by the JSX compiler) | it isn't pinned | add the JSX runtimes as `exactImports` keys (below) |
+
+The fix is always a manifest entry or an import specifier, never `npm install`: installing the package makes the bare import resolve, which bundles exactly the duplicate the rule prevents. Imports made by packages inside `node_modules` aren't checked.
+
+#### JSX runtimes
+
+With `"jsx": "react-jsx"` (the default in Vite's React templates), the compiler adds `import { jsx } from "react/jsx-runtime"` to every JSX file, and `react/jsx-dev-runtime` in development. Pin both as bare `exactImports` keys, at the same version as `react`:
+
+```ts
+const REACT = "19.2.4";
+
+export const manifest = defineManifest({
+  // ...
+  externalDeps: [{ name: "react", version: REACT, peerDeps: false } /* ... */],
+  exactImports: {
+    "react/jsx-runtime": `https://esm.sh/react@${REACT}/jsx-runtime`,
+    "react/jsx-dev-runtime": `https://esm.sh/react@${REACT}/jsx-dev-runtime`,
+  },
+});
+```
+
+The same applies to any framework whose JSX transform imports a runtime subpath.
+
+**What happens with bad input:** `createImportMap` never throws. Two entries sharing a base package (e.g. `react-dom` and `react-dom/client`) that declare *different* versions each still generate their own well-formed URL from their own version — the mismatch stays visible in the output rather than being silently resolved one way or the other. A `peerDeps` name with no matching entry is silently dropped from that entry's `?deps=` query. [`validateManifest`](#validatemanifestmanifest) reports both as warnings. Builds run it for you: errors stop the build, and warnings are logged.
 
 ## Core (`@rmc-toolkit/core`)
 
@@ -154,7 +184,7 @@ Notes:
 
 - Import maps must be present in the initial HTML before any dependent module script executes — never inject one after startup with `document.head.appendChild()`.
 - In Vite projects, prefer `runtimeComposition()` or `includeRuntimeImportMap()` so the HTML is transformed before the browser receives it.
-- Resolution order: namespace prefix &rarr; external-deps prefix and `externalDeps` entries &rarr; `exactImports` &rarr; `sliceOverrides` &rarr; per-environment `sliceOrigins`.
+- Resolution order: namespace prefix &rarr; pinned `externalDeps` entries &rarr; `exactImports` &rarr; `sliceOverrides` &rarr; per-environment `sliceOrigins`.
 
 ### `createImportMapBootstrapScript(manifest, options?)`
 
@@ -316,23 +346,60 @@ It calls `window.history.pushState({}, "", path)` and dispatches a `popstate` ev
 
 ### `listExternalSpecifiers(manifest)`
 
-Returns a concrete array of every import-map-owned specifier or prefix: the namespace prefix, the external-deps prefix (when `externalDepsOrigin` is set), and any `exactImports`/`sliceOverrides` entries not explicitly opted out with `external: false`.
+Returns every import-map-owned specifier: the namespace prefix plus every pinned specifier, meaning each `externalDeps` entry as its prefixed form (`@esm.sh/react`) and each `exactImports`/`sliceOverrides` entry not opted out with `external: false`.
 
 ```ts
-import { listExternalSpecifiers } from "@rmc-toolkit/core";
+import { listExternalSpecifiers, listPinnedSpecifiers, listOwnedExternalPackages } from "@rmc-toolkit/core";
 
-const externals = listExternalSpecifiers(manifest);
+listExternalSpecifiers(manifest);    // ["@acme/", "@esm.sh/react", ...]
+listPinnedSpecifiers(manifest);      // Set { "@esm.sh/react", ... } (no namespace prefix)
+listOwnedExternalPackages(manifest); // Set { "react", ... } (bare packages the manifest owns)
 ```
 
-### `createExternalMatcher(manifest)`
+### `createExternalMatcher(manifest, options?)`
 
-Returns a `(source: string) => boolean` predicate for Rollup/Vite `external` configuration, built from the same manifest that generates the import map — this is what keeps import-map and build-externalization rules from drifting apart.
+Returns an `external` function for Rollup, Rolldown or Vite, built from the same manifest that generates the import map. This is what keeps import-map and build-externalization rules from drifting apart.
 
 ```ts
 import { createExternalMatcher } from "@rmc-toolkit/core";
 
-const isExternal = createExternalMatcher(manifest);
+export default {
+  build: { rollupOptions: { external: createExternalMatcher(manifest) } },
+};
 ```
+
+Behavior:
+
+- Externalizes the namespace prefix and pinned specifiers only. Anything else is bundled, or, for an unpinned `@esm.sh/` specifier, fails the build.
+- Validates the manifest when created and throws on error-level diagnostics.
+- Called by the bundler with an importer (Rollup and Rolldown both pass one), it enforces the [pinning rules](#pinning-rules) for imports from your own files and throws an `[rmc]` error that fails the build.
+- Called with a source alone, it only answers `true`/`false`.
+
+Options:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `validate` | `true` | Run `validateManifest` on creation and throw on errors. Set `false` if you validate elsewhere. |
+| `bundledImports` | `"error"` | Enforce the pinning rules. `"off"` disables them. |
+
+Prefer [`createRollupExternal()`](#createrollupexternalmanifest-options) in a Vite slice build; it's the same function.
+
+### `classifyBundledImport(manifest, source)`
+
+The pinning-rule check as a pure function, for tooling that wants the same answer outside a build (an editor integration, a lint rule, a codemod). Returns `undefined` when `source` is fine, or a finding:
+
+```ts
+import { classifyBundledImport } from "@rmc-toolkit/core";
+
+classifyBundledImport(manifest, "react");
+// { kind: "use-owned-specifier", source: "react", preferred: "@esm.sh/react" }
+classifyBundledImport(manifest, "@esm.sh/react-dom/client");
+// { kind: "pin-required", source, preferred, entry: { name: "react-dom/client", version: "19.2.4" } }
+classifyBundledImport(manifest, "react/jsx-runtime");
+// { kind: "jsx-runtime", source, runtimeKeys: ["react/jsx-runtime", "react/jsx-dev-runtime"] }
+```
+
+`classifyBundledImportWith(data, source)` takes plain data (`deriveClassifierData(manifest)`) instead of a manifest, and `formatBundledImportFinding(finding, importer)` produces the same message a build prints.
 
 ### `importModule(specifier, importer?)`
 
@@ -361,7 +428,7 @@ Pair this with whatever module convention your host chooses — `RuntimeModule` 
 
 ### `validateManifest(manifest)`
 
-Returns an array of `{ level: "error" | "warning", code, message }` diagnostics. Run it in CI, tests, or startup checks.
+Returns an array of `{ level: "error" | "warning", code, message }` diagnostics. `createExternalMatcher()`, `createRollupExternal()` and every Vite plugin run it automatically, so a build stops on errors. Running it in a manifest unit test as well gives faster feedback.
 
 ```ts
 import { validateManifest } from "@rmc-toolkit/core";
@@ -373,7 +440,7 @@ if (errors.length > 0) {
 }
 ```
 
-Errors: `assetsOrigin` or `externalDepsOrigin` isn't an absolute HTTP(S) URL. Warnings: non-`@`-prefixed namespace, `externalDepsPrefix` missing a trailing slash, slice or route override specifiers that don't start with the namespace, slice entries that don't look like ESM assets, `externalDeps` entries that share a base package but declare different versions, and `peerDeps`/`defaultPeerDeps` names with no matching `externalDeps` entry (see [External Dependencies](#external-dependencies) above). Both new `externalDeps` checks are warnings, not errors — deliberately, so a mistake here shows up in CI without blocking a build.
+Errors: `assetsOrigin`, `externalDepsOrigin` or an `exactImports` URL isn't an absolute HTTP(S) URL; `externalDeps` is non-empty but `externalDepsOrigin` isn't set. Warnings: non-`@`-prefixed namespace, `externalDepsPrefix` missing a trailing slash, slice or route override specifiers that don't start with the namespace, slice entries that don't look like ESM assets, `externalDeps` entries that share a base package but declare different versions, and `peerDeps`/`defaultPeerDeps` names with no matching `externalDeps` entry (see [External Dependencies](#external-dependencies) above).
 
 ### URL helpers
 
@@ -399,7 +466,9 @@ export default defineConfig({
 });
 ```
 
-Options: `manifest` (required), `environment`, `includeImportMap` (default `true`), `externalize` (default `true`).
+Options: `manifest` (required), `environment`, `includeImportMap` (default `true`), `externalize` (default `true`), `bundledImports` (default `"off"`, see [`externalizeRuntimeComposition`](#externalizeruntimecompositionoptions)).
+
+Both plugins validate the manifest when Vite resolves its config: errors stop `vite dev` and `vite build`, and warnings are logged once.
 
 ### `includeRuntimeImportMap(options)`
 
@@ -426,6 +495,8 @@ export default defineConfig({
 ```
 
 Marking a specifier `external: true` is enough for a production build — Rollup preserves it untouched in the output bundle for the browser's import map to resolve. Vite's dev server does not honor a bare specifier the same way: its import-analysis step rewrites anything merely marked external into an internal, unresolvable `/@id/<specifier>` placeholder request instead of leaving it for the browser. So in dev mode specifically, this plugin resolves each externalized specifier to its real absolute URL (via `resolveImportMapSpecifier()`, against the same import map `createImportMap()` would generate) before returning it, rather than returning the bare specifier as-is. This is transparent to callers — `runtimeComposition()`/`externalizeRuntimeComposition()` handle it internally — but it's why dev and build resolve the same specifier to different-looking `resolveId` results if you inspect them directly.
+
+The [pinning rules](#pinning-rules) are off by default here, because a host's own code may import its framework by its bare name (an Independent Mount host bundles its own React or Vue, for example). Pass `bundledImports: "error"` to enforce them, for example in a slice's dev server so mistakes show up before the production build.
 
 ### `defineSliceBuild(options)`
 
@@ -469,9 +540,9 @@ Behavior:
 - `sliceName` is required, with no derivation from `package.json`'s own `name` field — every slice states it explicitly, matching the same slice-name concept the manifest's route resolution and `sliceOrigins` already treat as first-class. The resulting `dist/{sliceName}/index.mjs` matches the `{assetsOrigin}/{sliceName}/index.mjs` path convention `resolveRoute()`/`createImportMap()` already assume for a conventionally-resolved slice, so a production deploy needs no separate step to rename or nest each slice's build output — only to collect multiple slices' `dist/` directories into one upload (a deploy-pipeline concern this helper doesn't own).
 - Entry resolution: uses `entry` if provided; otherwise checks for `src/index.tsx`, then `src/index.ts`, relative to the current working directory. Throws synchronously if neither exists and no `entry` was given.
 
-### `createRollupExternal(manifest)`
+### `createRollupExternal(manifest, options?)`
 
-Standalone external predicate for a slice's production library build — this is what `defineSliceBuild()` doesn't do for you.
+The `external` function for a slice's production library build — this is what `defineSliceBuild()` doesn't do for you. It is [`createExternalMatcher()`](#createexternalmatchermanifest-options), with the same options: it validates the manifest and enforces the [pinning rules](#pinning-rules), so a slice that would bundle or mis-resolve a shared package fails to build.
 
 ```ts
 import { createRollupExternal } from "@rmc-toolkit/vite";
@@ -483,6 +554,8 @@ export default defineConfig({
   },
 });
 ```
+
+Use it as `rollupOptions.external` on Vite 7 (Rollup), and as `rollupOptions.external` or `rolldownOptions.external` on Vite 8 (Rolldown).
 
 ### `includeHostedImportMap(options)`
 

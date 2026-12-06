@@ -230,18 +230,18 @@ export default defineConfig({
 });
 ```
 
-The externalization rule is what keeps shared dependencies out of the slice bundle:
+The externalization rule is what keeps shared dependencies out of the slice bundle. Derive it from the same pinned set the import map is generated from, rather than from a prefix pattern, so a specifier is external exactly when the import map can resolve it:
 
 ```js
-export const isExternal = (moduleName) => {
-  return [
-    /^@esm\.sh/,
-    /^@acme/
-  ].some((pattern) => pattern.test(moduleName));
-};
+const pinned = new Set(["@esm.sh/react", "@esm.sh/react-dom/client", "@esm.sh/zustand"]);
+
+export const isExternal = (moduleName) =>
+  pinned.has(moduleName) || moduleName.startsWith("@acme/");
 ```
 
-In mature implementations, this behavior should be centralized in shared tooling so slices do not invent their own dependency policy — a mode-aware config helper (dev-server port, the library-build `process.env.NODE_ENV` fix, entry auto-detection) paired with a manifest-driven externalization predicate, rather than every slice hand-copying `vite.config.ts`. [`defineSliceBuild()`](/api-reference/#defineslicebuildoptions) plus [`createRollupExternal()`](/api-reference/#createrollupexternalmanifest) is one example of that pairing.
+A prefix pattern such as `/^@esm\.sh/` externalizes specifiers the import map has no entry for. They then fail in the browser, or resolve to an unversioned copy if the map has a catch-all for the prefix. Neither surfaces during the build.
+
+In mature implementations, this behavior should be centralized in shared tooling so slices do not invent their own dependency policy — a mode-aware config helper (dev-server port, the library-build `process.env.NODE_ENV` fix, entry auto-detection) paired with a manifest-driven externalization predicate, rather than every slice hand-copying `vite.config.ts`. [`defineSliceBuild()`](/api-reference/#defineslicebuildoptions) plus [`createRollupExternal()`](/api-reference/#createrollupexternalmanifest-options) is one example of that pairing. It also fails the build when slice code imports a shared package by its bare name, imports an unpinned specifier, or relies on an unpinned JSX runtime.
 
 ## Dependency Policy
 
@@ -265,7 +265,7 @@ Incorrect:
 }
 ```
 
-Individual packages may still own development dependencies such as Vite, TypeScript, test tools, and deployment tooling.
+Individual packages may still own development dependencies such as Vite, TypeScript, test tools, and deployment tooling. A package installed only for its types must still be imported through its prefixed specifier: importing it by its bare name makes the bundler resolve it from `node_modules` and ship a second copy.
 
 ## Local Development
 
