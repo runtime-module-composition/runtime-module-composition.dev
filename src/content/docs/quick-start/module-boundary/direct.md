@@ -70,6 +70,8 @@ Save this as `src/runtime-composition.manifest.ts`.
 
 `runtimeComposition()` returns two plugins: one injects the generated import map into `index.html` before any module script runs, the other tells Vite not to bundle or rewrite specifiers the import map owns. This is the piece standing in for a separate asset host.
 
+`ownedPackages: "share"` makes the host use the same React as its slices. The slice renders inside the host's React tree, so both sides must use one React instance, or the first hook a slice calls fails. With `"share"`, every bare import of a package the manifest pins (`"react"`, `"react-dom/client"`, `"react-router"`, and the JSX runtime the compiler adds) resolves to its import-map specifier instead of being bundled from `node_modules`. That includes imports made by your dependencies. You keep writing `import React from "react"` in host code.
+
 ```ts
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -82,16 +84,17 @@ export default defineConfig({
     ...runtimeComposition({
       manifest,
       environment: "development",
+      ownedPackages: "share",
     }),
   ],
 });
 ```
 
-Replace the contents of `vite.config.ts` with this.
+Replace the contents of `vite.config.ts` with this. If you later add a React library whose own code imports a package the manifest doesn't pin (for example `"react-dom"` when only `react-dom/client` is pinned), the build stops and names the `externalDeps` entry to add.
 
 ## 5. Add the adapter
 
-`createDynamicModuleBoundary` is a factory: pass it your app's own `React` instance and it returns a `DynamicModuleBoundary` component that resolves a specifier, dynamically imports it, and renders it inside a `Suspense` boundary with error handling. Being a factory is what lets this package avoid ever bundling a second copy of React.
+`createDynamicModuleBoundary` is a factory: pass it your app's own `React` instance and it returns a `DynamicModuleBoundary` component that resolves a specifier, dynamically imports it, and renders it inside a `Suspense` boundary with error handling. Because it takes React as a parameter, the adapter never imports React itself. With `ownedPackages: "share"`, the `React` you pass it is the import map's copy, the same one the slice imports as `@esm.sh/react`.
 
 ```ts
 import React from "react";
