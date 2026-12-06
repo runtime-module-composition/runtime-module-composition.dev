@@ -29,15 +29,15 @@ A [manifest](#manifest) field: the shared dependencies (React, Vue, and so on) a
 
 ### externalDepsOrigin
 
-A [manifest](#manifest) field: the CDN external dependencies resolve through, e.g. `https://esm.sh`.
+A [manifest](#manifest) field: the base URL `externalDeps` entries are built from, e.g. `https://esm.sh`. One value for every environment.
 
 ### externalDepsPrefix
 
-A [manifest](#manifest) field, default `@esm.sh/`: the specifier prefix external dependencies are addressed under, e.g. `@esm/react`. A slice imports through this prefix, never the bare package name — that prefixed form is what the import map actually owns.
+A [manifest](#manifest) field, default `@esm.sh/`: the specifier prefix external dependencies are addressed under, e.g. `@esm.sh/react`. A slice imports through this prefix, never the bare package name — that prefixed form is what the import map actually owns. Only [pinned specifiers](#pinned-specifier) under the prefix resolve.
 
 ### Externalize
 
-Marking an import specifier `external: true` in a Vite/Rollup build, so the bundler leaves it untouched in the output for the browser to resolve at runtime instead of bundling it. `createRollupExternal()` and `createExternalMatcher()` do this for anything the manifest owns.
+Marking an import specifier `external: true` in a Vite/Rollup build, so the bundler leaves it untouched in the output for the browser to resolve at runtime instead of bundling it. `createRollupExternal()` and `createExternalMatcher()` do this for the namespace and every [pinned specifier](#pinned-specifier), and fail a slice build that imports a shared package in a form that would bundle it.
 
 ### Host
 
@@ -73,6 +73,10 @@ A [manifest](#manifest) field: the specifier prefix every slice is addressed und
 ### No Manifest Host
 
 A [host](#host) that loads one known module without a [manifest](#manifest) or route resolution — a hand-rolled [import map](#import-map) entry, or a direct URL import. Supported, but discouraged in favor of a [Manifest Host](#manifest-host) except for a single hand-wired slice. Already works today for [Module Boundary](#module-boundary) slices (see [Decoupling a Slice from an Existing App](/quick-start/module-boundary/existing-app/)). There's no equivalent for [Independent Mount](#independent-mount) — `createRuntimeHost()` requires a full manifest. See the [No Manifest Host reference page](/quick-start/advanced/no-manifest-host/) for exactly what's supported.
+
+### Pinned specifier
+
+A specifier the [manifest](#manifest) maps to one exact URL: an `externalDeps` entry (`@esm.sh/react` &rarr; `https://esm.sh/react@19.2.7`), an `exactImports` key, or a `sliceOverrides` specifier. Only pinned specifiers are external and present in the [import map](#import-map); an unpinned `@esm.sh/` specifier has no URL and fails the build.
 
 ### Route
 

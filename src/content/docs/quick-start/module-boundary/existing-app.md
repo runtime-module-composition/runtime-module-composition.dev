@@ -23,8 +23,8 @@ Here's what this looks like on a real host — a marketing page in a React SPA w
 
 ```jsonc
 "devDependencies": {
-  "@rmc-toolkit/core": "0.4.0",
-  "@rmc-toolkit/react": "0.4.0"
+  "@rmc-toolkit/core": "0.7.0",
+  "@rmc-toolkit/react": "0.7.0"
 }
 ```
 

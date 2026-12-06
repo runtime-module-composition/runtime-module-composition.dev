@@ -35,21 +35,27 @@ npm install @rmc-toolkit/core @rmc-toolkit/vite @rmc-toolkit/react react-router
 
 ## 3. Define the manifest
 
-`namespace` is the specifier prefix every slice is addressed under. `assetsOrigin` is where slices are served from in production. `externalDepsOrigin` is the CDN shared dependencies resolve through. `externalDeps` pins the exact version of each shared dependency the import map serves — `react-dom/client` and `react-router` both need the same `react` instance, which `defaultPeerDeps` applies automatically to every entry that doesn't declare its own `peerDeps`. `environments.development.sliceOrigins` points a slice's namespace entry at its local dev server instead, only in development.
+`namespace` is the specifier prefix every slice is addressed under. `assetsOrigin` is where slices are served from in production. `externalDepsOrigin` is the CDN shared dependencies resolve through. `externalDeps` pins the exact version of each shared dependency the import map serves — `react-dom/client` and `react-router` both need the same `react` instance, which `defaultPeerDeps` applies automatically to every entry that doesn't declare its own `peerDeps`. `exactImports` pins `react/jsx-runtime` and `react/jsx-dev-runtime`, the modules the JSX compiler imports on your behalf, to the same React version; without them a slice's production build stops with an error asking for them. `environments.development.sliceOrigins` points a slice's namespace entry at its local dev server instead, only in development.
 
 ```ts
 import { defineManifest } from "@rmc-toolkit/core";
+
+const REACT = "19.2.7";
 
 export const manifest = defineManifest({
   namespace: "@acme",
   assetsOrigin: "https://assets.example.com",
   externalDepsOrigin: "https://esm.sh",
   externalDeps: [
-    { name: "react", version: "19.2.7", peerDeps: false },
-    { name: "react-dom/client", version: "19.2.7" },
+    { name: "react", version: REACT, peerDeps: false },
+    { name: "react-dom/client", version: REACT },
     { name: "react-router", version: "8.1.0" },
   ],
   defaultPeerDeps: ["react"],
+  exactImports: {
+    "react/jsx-runtime": `https://esm.sh/react@${REACT}/jsx-runtime`,
+    "react/jsx-dev-runtime": `https://esm.sh/react@${REACT}/jsx-dev-runtime`,
+  },
   environments: {
     development: {
       sliceOrigins: {
@@ -184,7 +190,7 @@ Replace the contents of `vite.config.ts` with this.
 
 ## 10. Write the slice
 
-A slice built for the `mount()`/`unmount()` convention exports an object with both methods rather than a default component. It imports React and `react-dom/client` through the import map's external prefix rather than the bare `"react"`/`"react-dom/client"` specifiers, since the prefixed form is what the host's import map actually owns.
+A slice built for the `mount()`/`unmount()` convention exports an object with both methods rather than a default component. It imports React and `react-dom/client` through the import map's external prefix rather than the bare `"react"`/`"react-dom/client"` specifiers, since the prefixed form is what the host's import map actually owns. If a slice file imports a bare specifier instead, `npm run build` stops and names the specifier to use.
 
 ```tsx
 import React from "@esm.sh/react";
