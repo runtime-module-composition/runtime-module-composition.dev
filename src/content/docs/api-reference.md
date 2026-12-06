@@ -384,6 +384,23 @@ Options:
 
 Prefer [`createRollupExternal()`](#createrollupexternalmanifest-options) in a Vite slice build; it's the same function.
 
+### `resolveOwnedImport(manifest, source)`
+
+The resolver behind `ownedPackages: "share"`, for adapters for other bundlers. Given a bare import of a package the manifest owns, returns the pinned specifier it should resolve to, or the entry to pin:
+
+```ts
+import { resolveOwnedImport } from "@rmc-toolkit/core";
+
+resolveOwnedImport(manifest, "react");
+// { kind: "shared", source: "react", specifier: "@esm.sh/react" }
+resolveOwnedImport(manifest, "react-dom"); // only react-dom/client pinned
+// { kind: "unpinned", source: "react-dom", specifier: "@esm.sh/react-dom", entry: { name: "react-dom", version: "19.2.4" } }
+resolveOwnedImport(manifest, "lodash");
+// undefined: not owned
+```
+
+`resolveOwnedImportWith(data, source)` takes `deriveClassifierData(manifest)` instead of a manifest, and `formatUnpinnedOwnedImport(resolution, importer)` produces the build's error message for an `"unpinned"` result.
+
 ### `classifyBundledImport(manifest, source)`
 
 The pinning-rule check as a pure function, for tooling that wants the same answer outside a build (an editor integration, a lint rule, a codemod). Returns `undefined` when `source` is fine, or a finding:
@@ -466,7 +483,7 @@ export default defineConfig({
 });
 ```
 
-Options: `manifest` (required), `environment`, `includeImportMap` (default `true`), `externalize` (default `true`), `bundledImports` (default `"off"`, see [`externalizeRuntimeComposition`](#externalizeruntimecompositionoptions)).
+Options: `manifest` (required), `environment`, `includeImportMap` (default `true`), `externalize` (default `true`), `ownedPackages` (default `"bundle"`) and `bundledImports` (default `"off"`), both described under [`externalizeRuntimeComposition`](#externalizeruntimecompositionoptions).
 
 Both plugins validate the manifest when Vite resolves its config: errors stop `vite dev` and `vite build`, and warnings are logged once.
 
@@ -495,6 +512,29 @@ export default defineConfig({
 ```
 
 Marking a specifier `external: true` is enough for a production build — Rollup preserves it untouched in the output bundle for the browser's import map to resolve. Vite's dev server does not honor a bare specifier the same way: its import-analysis step rewrites anything merely marked external into an internal, unresolvable `/@id/<specifier>` placeholder request instead of leaving it for the browser. So in dev mode specifically, this plugin resolves each externalized specifier to its real absolute URL (via `resolveImportMapSpecifier()`, against the same import map `createImportMap()` would generate) before returning it, rather than returning the bare specifier as-is. This is transparent to callers — `runtimeComposition()`/`externalizeRuntimeComposition()` handle it internally — but it's why dev and build resolve the same specifier to different-looking `resolveId` results if you inspect them directly.
+
+#### `ownedPackages`
+
+Decides how bare imports of packages the manifest pins (`"react"`, `"react-dom/client"`, `"react/jsx-runtime"`) resolve, from your own files and from `node_modules` alike:
+
+| Value | Bare `import "react"` | Use for |
+| --- | --- | --- |
+| `"bundle"` (default) | resolved from `node_modules` and bundled into the host | an **Independent Mount** host, whose slices mount their own roots with their own framework copy |
+| `"share"` | rewritten to the pinned specifier (`@esm.sh/react`) and left for the import map; in `vite dev`, resolved to its import-map URL | a **Module Boundary** host, whose slices render inside the host's React tree and must share its instance |
+
+```ts
+...runtimeComposition({ manifest, environment: "development", ownedPackages: "share" }),
+```
+
+Under `"share"`:
+
+- Host code keeps importing `"react"`. TypeScript and `@vitejs/plugin-react` need no extra configuration.
+- A dependency in `node_modules` that imports an owned package gets the import map's copy too, so the page loads one React.
+- A bare import whose prefixed form isn't pinned fails the build, naming the importing file and the entry to add. For example, a library that imports `"react-dom"` needs `{ name: "react-dom", version }` in `externalDeps`, even if `react-dom/client` is already pinned.
+
+Under `"bundle"`, a host file that imports `createDynamicModuleBoundary` fails the build and asks for `"share"`. That boundary renders slices inside the host's tree, so a bundled host React would break the first hook a slice calls. A host that has to bundle its own React can use [`createInjectedModuleBoundary`](#createinjectedmoduleboundaryreact-extradeps) instead.
+
+#### `bundledImports`
 
 The [pinning rules](#pinning-rules) are off by default here, because a host's own code may import its framework by its bare name (an Independent Mount host bundles its own React or Vue, for example). Pass `bundledImports: "error"` to enforce them, for example in a slice's dev server so mistakes show up before the production build.
 
@@ -651,6 +691,8 @@ function App() {
 ### `createDynamicModuleBoundary(React)`
 
 Same factory pattern as `createReactAdapter`, for the simpler component-convention loader: loads and renders a React slice module inside the host's component tree — no iframes. Unlike `createRuntimeHost`/`createReactAdapter`, it expects the slice to default-export a plain React component rather than a `mount()`/`unmount()` pair; use whichever convention matches how your slices are written, not both for the same slice.
+
+Because the slice renders inside the host's tree, host and slice must use the same React. In a Vite host, set [`ownedPackages: "share"`](#ownedpackages) on `runtimeComposition()`; the build fails without it.
 
 ```ts
 export const createDynamicModuleBoundary: (
